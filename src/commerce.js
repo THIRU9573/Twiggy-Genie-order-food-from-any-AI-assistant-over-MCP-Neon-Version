@@ -1,6 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { createDatabase } from './database.js';
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -90,43 +88,13 @@ export const tools = {
   }
 };
 
-export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.sqlite',
+export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? process.env.DATABASE_URL : undefined,
   now = Date.now, stageMs = 30000, confirmationMs = 300000 } = {}) {
-  if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 3000;
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT, password TEXT, profile TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS carts (
-      user_id TEXT PRIMARY KEY REFERENCES users(id), lines TEXT NOT NULL, revision INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS previews (
-      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), revision INTEGER NOT NULL,
-      expires INTEGER NOT NULL, rules TEXT NOT NULL, challenged INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), placed INTEGER NOT NULL,
-      snapshot TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS orders_owner_time ON orders(user_id, placed);
-  `);
-  const get = (sql, ...values) => db.prepare(sql).get(...values);
-  const run = (sql, ...values) => db.prepare(sql).run(...values);
-  function transaction(action) {
-    db.exec('BEGIN IMMEDIATE');
-    try { const result = action(); db.exec('COMMIT'); return result; }
-    catch (error) { db.exec('ROLLBACK'); throw error; }
-  }
-  function issue(userId, ttl) {
+  const db = createDatabase({ dbPath: dbPath ?? (process.env.DB_PATH || '.local/twiggy.sqlite'), databaseUrl });
+  const { get, run, transaction } = db;
+  async function issue(userId, ttl) {
     const token = randomBytes(32).toString('base64url');
-    run('INSERT INTO sessions VALUES (?, ?, ?)', digest(token), userId, now() + ttl);
+    await run('INSERT INTO sessions VALUES (?, ?, ?)', digest(token), userId, now() + ttl);
     return { token };
   }
   const sessionMs = 7 * 86400000;
@@ -138,42 +106,43 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
     if (!profile.address) throw new Problem('Enter your delivery address.');
     const salt = randomBytes(16).toString('hex');
     const key = await scrypt(password, salt, 64);
-    return transaction(() => {
-      if (get('SELECT id FROM users WHERE email = ?', email)) throw new Problem('Email already registered.', 409);
+    return transaction(async () => {
       const userId = randomUUID();
-      run('INSERT INTO users VALUES (?, ?, ?, ?, ?)', userId, email, salt, key.toString('hex'), JSON.stringify(profile));
-      return { ...issue(userId, sessionMs), profile };
+      const inserted = await run('INSERT INTO users VALUES (?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING',
+        userId, email, salt, key.toString('hex'), JSON.stringify(profile));
+      if (!inserted) throw new Problem('Email already registered.', 409);
+      return { ...await issue(userId, sessionMs), profile };
     });
   }
   async function login(body) {
     const { email, password } = credentials.parse(body);
-    const user = get('SELECT * FROM users WHERE email = ?', email);
+    const user = await get('SELECT * FROM users WHERE email = ?', email);
     const key = await scrypt(password, user?.salt ?? 'twiggy-login-fallback', 64);
     if (!user || !timingSafeEqual(key, Buffer.from(user.password, 'hex'))) throw new Problem('Invalid credentials.', 401);
-    return { ...issue(user.id, sessionMs), profile: JSON.parse(user.profile) };
+    return { ...await issue(user.id, sessionMs), profile: JSON.parse(user.profile) };
   }
   function evalToken(body) {
     const profile = profileSchema.parse(body);
-    return transaction(() => {
+    return transaction(async () => {
       const id = randomUUID();
-      run('INSERT INTO users (id, profile) VALUES (?, ?)', id, JSON.stringify(profile));
+      await run('INSERT INTO users (id, profile) VALUES (?, ?)', id, JSON.stringify(profile));
       return issue(id, 86400000);
     });
   }
-  function authenticate(token) {
-    const user = token && get(`SELECT users.id, users.profile FROM sessions JOIN users ON users.id = sessions.user_id
+  async function authenticate(token) {
+    const user = token && await get(`SELECT users.id, users.profile FROM sessions JOIN users ON users.id = sessions.user_id
       WHERE token_hash = ? AND expires > ?`, digest(token), now());
     if (!user) throw new Problem('A valid bearer token is required.', 401);
     return { id: user.id, profile: JSON.parse(user.profile) };
   }
-  function cartRow(user) {
-    const row = get('SELECT lines, revision FROM carts WHERE user_id = ?', user.id);
+  async function cartRow(user) {
+    const row = await get('SELECT lines, revision FROM carts WHERE user_id = ?', user.id);
     if (!row) return { lines: [], rules: {}, revision: 0 };
     const data = JSON.parse(row.lines);
     return Array.isArray(data) ? { lines: data, rules: {}, revision: row.revision }
       : { ...data, revision: row.revision };
   }
-  function cartView(user, row = cartRow(user)) {
+  function cartView(user, row) {
     const items = row.lines.map(({ id, quantity }) => {
       const dish = dishById.get(id);
       return { ...dishView(dish, restaurantById.get(dish.restaurant_id), user.profile), quantity };
@@ -181,11 +150,11 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
     return { items, total: items.reduce((sum, item) => sum + item.price * item.quantity, 0),
       eta_minutes: Math.max(0, ...items.map(item => item.eta_minutes)), revision: row.revision };
   }
-  function saveCart(user, row) {
-    run(`INSERT INTO carts VALUES (?, ?, ?) ON CONFLICT(user_id)
+  async function saveCart(user, row) {
+    await run(`INSERT INTO carts VALUES (?, ?, ?) ON CONFLICT(user_id)
       DO UPDATE SET lines = excluded.lines, revision = excluded.revision`,
     user.id, JSON.stringify({ lines: row.lines, rules: row.rules ?? {} }), row.revision);
-    run('DELETE FROM previews WHERE user_id = ?', user.id);
+    await run('DELETE FROM previews WHERE user_id = ?', user.id);
   }
   function validateCart(user, cart, rules) {
     for (const item of cart.items) {
@@ -202,16 +171,16 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
       d.spice_level >= (args.min_spice ?? 1) && d.spice_level <= (args.max_spice ?? 5) &&
       (!args.max_eta || eta(d, r, user.profile) <= args.max_eta);
   }
-  function order(user, orderId) {
-    const row = orderId ? get('SELECT * FROM orders WHERE user_id = ? AND id = ?', user.id, orderId)
-      : get('SELECT * FROM orders WHERE user_id = ? ORDER BY placed DESC, rowid DESC LIMIT 1', user.id);
+  async function order(user, orderId) {
+    const row = orderId ? await get('SELECT * FROM orders WHERE user_id = ? AND id = ?', user.id, orderId)
+      : await get('SELECT * FROM orders WHERE user_id = ? ORDER BY placed DESC, rowid DESC LIMIT 1', user.id);
     if (!row) throw new Problem('Order not found.', 404);
-    return { ...JSON.parse(row.snapshot), order_id: row.id, placed_at: row.placed,
+    return { ...JSON.parse(row.snapshot), order_id: row.id, placed_at: Number(row.placed),
       status: row.cancelled ? 'CANCELLED' : stages[Math.min(stages.length - 1, Math.floor((now() - row.placed) / stageMs))] };
   }
-  function usualOrder(user) {
-    const rows = db.prepare(`SELECT id, snapshot FROM orders WHERE user_id = ? AND cancelled = 0 AND placed <= ?
-      ORDER BY placed DESC, rowid DESC LIMIT 30`).all(user.id, now() - stageMs * (stages.length - 1));
+  async function usualOrder(user) {
+    const rows = await db.all(`SELECT id, snapshot FROM orders WHERE user_id = ? AND cancelled = 0 AND placed <= ?
+      ORDER BY placed DESC, rowid DESC LIMIT 30`, user.id, now() - stageMs * (stages.length - 1));
     const counts = new Map();
     for (const row of rows) {
       for (const item of JSON.parse(row.snapshot).items) {
@@ -225,7 +194,7 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
     }
     const favorite = [...counts.values()].sort((a, b) => b.count - a.count)[0];
     if (!favorite) throw new Problem('No available favorites from delivered orders.', 404);
-    return { ...order(user, favorite.orderId), usual_item: favorite.item };
+    return { ...await order(user, favorite.orderId), usual_item: favorite.item };
   }
   const actions = {
     search_restaurants(user, args) {
@@ -251,11 +220,11 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
       return { restaurant, dishes: dishes.filter(d => d.restaurant_id === restaurant.id && matches(d, restaurant, user, args))
         .map(d => dishView(d, restaurant, user.profile)) };
     },
-    view_cart: cartView,
+    view_cart: async user => cartView(user, await cartRow(user)),
     add_to_cart(user, args) {
-      return transaction(() => {
+      return transaction(async () => {
         if (!dishById.has(args.dish_id)) throw new Problem('Dish not found.', 404);
-        const row = cartRow(user);
+        const row = await cartRow(user);
         const old = row.lines.find(line => line.id === args.dish_id)?.quantity ?? 0;
         if (args.mode !== 'set' && args.quantity === 0) throw new Problem('Use set mode to remove a dish.');
         const quantity = args.mode === 'add' && !args.replace_dish_id ? old + args.quantity : args.quantity;
@@ -268,61 +237,74 @@ export function createCommerce({ dbPath = process.env.DB_PATH || '.local/twiggy.
         row.rules = row.lines.length ? mergeRules(row.rules, args, args.mode === 'replace_cart') : {};
         const cart = cartView(user, row);
         validateCart(user, cart, row.rules);
-        saveCart(user, row);
+        await saveCart(user, row);
         return cart;
-      });
+      }, user.id);
     },
     preview_order(user, args) {
-      return transaction(() => {
-        const row = cartRow(user);
+      return transaction(async () => {
+        const row = await cartRow(user);
         const cart = cartView(user, row);
         if (!cart.items.length) throw new Problem('Your cart is empty.');
         row.rules = mergeRules(row.rules, args);
         validateCart(user, cart, row.rules);
         const confirmation_id = randomUUID();
         const expires_at = now() + confirmationMs;
-        saveCart(user, row);
-        run('INSERT INTO previews (id, user_id, revision, expires, rules) VALUES (?, ?, ?, ?, ?)',
+        await saveCart(user, row);
+        await run('INSERT INTO previews (id, user_id, revision, expires, rules) VALUES (?, ?, ?, ?, ?)',
           confirmation_id, user.id, cart.revision, expires_at, JSON.stringify(row.rules));
         return { ...cart, confirmation_id, expires_at, requires_high_total_confirmation: cart.total > 2000 };
-      });
+      }, user.id);
     },
-    place_order(user, args) {
-      const result = transaction(() => {
-        const preview = get('SELECT * FROM previews WHERE id = ? AND user_id = ?', args.confirmation_id, user.id);
-        const row = cartRow(user);
+    async place_order(user, args) {
+      const result = await transaction(async () => {
+        const preview = await get('SELECT * FROM previews WHERE id = ? AND user_id = ?', args.confirmation_id, user.id);
+        const row = await cartRow(user);
         const cart = cartView(user, row);
         if (!preview || now() >= preview.expires || preview.revision !== cart.revision) {
           throw new Problem('A fresh confirmation ID from preview_order is required.', 409);
         }
         validateCart(user, cart, mergeRules(row.rules, JSON.parse(preview.rules)));
         if (cart.total > 2000 && (!args.confirm_high_total || !preview.challenged)) {
-          run('UPDATE previews SET challenged = 1 WHERE id = ?', preview.id);
+          await run('UPDATE previews SET challenged = 1 WHERE id = ?', preview.id);
           return null;
         }
         const orderId = randomUUID();
-        run('INSERT INTO orders (id, user_id, placed, snapshot) VALUES (?, ?, ?, ?)',
+        await run('INSERT INTO orders (id, user_id, placed, snapshot) VALUES (?, ?, ?, ?)',
           orderId, user.id, now(), JSON.stringify({ ...cart, address: user.profile.address }));
-        saveCart(user, { lines: [], revision: cart.revision + 1 });
+        await saveCart(user, { lines: [], revision: cart.revision + 1 });
         return order(user, orderId);
-      });
+      }, user.id);
       if (!result) throw new Problem('Total exceeds ₹2,000. Ask the user to confirm again, then set confirm_high_total to true.', 409);
       return result;
     },
     track_order: (user, args) => args.usual && !args.order_id ? usualOrder(user) : order(user, args.order_id),
     cancel_order(user, args) {
-      return transaction(() => {
-        const current = order(user, args.order_id);
+      return transaction(async () => {
+        const current = await order(user, args.order_id);
         if (['OUT_FOR_DELIVERY', 'DELIVERED'].includes(current.status)) throw new Problem('Order is too far along to cancel.', 409);
-        run('UPDATE orders SET cancelled = 1 WHERE id = ? AND user_id = ?', current.order_id, user.id);
+        await run('UPDATE orders SET cancelled = 1 WHERE id = ? AND user_id = ?', current.order_id, user.id);
         return order(user, current.order_id);
-      });
+      }, user.id);
     }
   };
   function call(user, name, input) {
     if (!Object.hasOwn(tools, name)) throw new Problem('Unknown tool.', 404);
     const args = z.object(tools[name].input).parse(input);
-    return name === 'view_cart' ? cartView(user) : actions[name](user, args);
+    return actions[name](user, args);
   }
-  return { signup, login, evalToken, authenticate, call, close: () => db.close() };
+  const chatState = {
+    async acquire(userId) {
+      const lease = randomUUID();
+      const row = await get(`INSERT INTO chat_states (user_id, state, lease, lease_until) VALUES (?, '{}', ?, ?)
+        ON CONFLICT (user_id) DO UPDATE SET lease = excluded.lease, lease_until = excluded.lease_until
+        WHERE chat_states.lease_until <= ? RETURNING state`, userId, lease, now() + 90000, now());
+      return row && { lease, state: JSON.parse(row.state) };
+    },
+    async release(userId, lease, state) {
+      await run('UPDATE chat_states SET state = ?, lease = NULL, lease_until = 0 WHERE user_id = ? AND lease = ?',
+        JSON.stringify(state), userId, lease);
+    }
+  };
+  return { signup, login, evalToken, authenticate, call, chatState, ready: db.ready, close: db.close };
 }

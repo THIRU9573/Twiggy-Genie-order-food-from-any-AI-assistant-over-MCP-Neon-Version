@@ -3,15 +3,20 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local src/server.js",
     "test": "node --test test/*.test.js",
     "eval": "node scripts/eval.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@neon/config": "^1.20.0",
+    "@neon/env": "^2.2.1",
     "express": "^5.2.1",
+    "pg": "^8.23.1",
     "zod": "^4.3.6"
   }
 }

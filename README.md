@@ -12,7 +12,7 @@ npm ci
 npm start
 ```
 
-On macOS or Linux, use `cp .env.example .env` for the first command. `npm start` loads `.env` automatically. Environment variables supplied by your shell or hosting provider take precedence.
+On macOS or Linux, use `cp .env.example .env` for the first command. `npm start` loads `.env` and then `.env.local` if they exist. Neon CLI puts its connection string in the ignored `.env.local`. Variables supplied by your shell or hosting provider take precedence.
 
 Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try demo**. Try “Something spicy under ₹300 in 30 minutes, no peanuts, I’m vegetarian.” Check the live cart, expand **Tool activity**, and reply “yes” to place the simulated order. “Make it two,” “swap the paneer for something less spicy,” “track my order,” and “cancel my order” are supported. After an order is delivered, ask “What is my usual?” to get a suggestion from your own order history.
 
@@ -25,6 +25,7 @@ Try “suggest anything good under 300” or “list best dishes” to see up to
 | `HOST` | `127.0.0.1` | Network interface for the local Node server |
 | `PORT` | `3000` | HTTP listener port |
 | `DB_PATH` | `.local/twiggy.sqlite` | SQLite file location |
+| `DATABASE_URL` | Unset | Neon/Postgres connection string. Overrides the SQLite backend when present |
 | `ENABLE_EVAL_TOKEN` | `1` | Set to `0` to disable demo accounts and evaluation tokens |
 | `MCP_ALLOWED_ORIGIN` | Unset | Exact allowed origin for browser requests sent directly to MCP |
 
@@ -87,13 +88,23 @@ Catalog gaps explain the six misses. Pune has no paneer biryani (intent 5), and 
 | M4–M5 | Multi-turn ordering, approval, diet and allergen checks, budget limits, and injection handling tested locally |
 | M6 | All 40 supplied scenarios evaluated, with 34 matching the expected outcomes |
 | G1–G3 | Streaming tool trace, delivered-order preferences, and live status updates implemented and tested locally |
-| Public deployment | Pending. The current backend requires a persistent, writable SQLite volume and a single application instance |
+| Public deployment | Pending. This branch supports Neon/Postgres for shared storage |
 
 ## AI usage log
 
 Codex assisted with implementing the app, diagnosing chat and checkout bugs, adding tests, and writing documentation. Genie itself uses a deterministic parser over the supplied catalog. The test and evaluation commands above reproduce the reported checks.
 
 ## Deployment
+
+### Neon and Vercel
+
+Connect Neon in the Vercel dashboard and set `DATABASE_URL` to the pooled connection string in the deployment environment. The app creates its own `twiggy_genie` schema on first use. Existing SQLite accounts and orders remain in the original local database. Set `ENABLE_EVAL_TOKEN=1` on a judging deployment if evaluator access is required, and set it to `0` for registered-account mode.
+
+Import this branch in Vercel as an Express project. After deploying, verify `/api/health`, sign-in, chat confirmation, and the bearer-authenticated `/mcp` endpoint.
+
+The default test suite uses SQLite. To run the cross-instance integration check against a disposable Postgres database, set `TWIGGY_POSTGRES_TEST_URL` in your shell and run `node --test test/postgres.test.js`. This check creates simulated test accounts and orders.
+
+### Node with SQLite
 
 Run `npm ci` and `npm start` on a Node host behind an HTTPS reverse proxy. Use one application instance and put `DB_PATH` on a persistent volume. The default database is `.local/twiggy.sqlite`. `PORT` defaults to 3000 and `HOST` defaults to `127.0.0.1`. Set `HOST=0.0.0.0` on platforms that route requests from a separate proxy container. Disable proxy buffering for SSE routes. Configure `MCP_ALLOWED_ORIGIN` only if a particular browser origin must access MCP directly. Server-side clients normally omit the Origin header.
 

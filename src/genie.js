@@ -72,17 +72,12 @@ function parse(text) {
     max_eta: time ? Number(time[1]) : undefined, diet, allergens, min_spice, max_spice };
 }
 
-export function createGenie() {
-  const sessions = new Map();
+export function createGenie(chatState) {
   return async function genie({ user, message, invoke, emit }) {
-    const current = sessions.get(user.id) ?? { rules: {}, updated: Date.now() };
-    for (const [id, state] of sessions) {
-      if (Date.now() - state.updated > 3600000) sessions.delete(id);
-    }
-    if (current.busy) return { kind: 'clarification', text: 'Your previous message is still running. Please send this again in a moment.' };
+    const acquired = await chatState.acquire(user.id);
+    if (!acquired) return { kind: 'clarification', text: 'Your previous message is still running. Please send this again in a moment.' };
+    const current = Date.now() - (acquired.state.updated ?? 0) <= 3600000 ? acquired.state : { rules: {} };
     current.updated = Date.now();
-    current.busy = true;
-    sessions.set(user.id, current);
     const call = async (name, args = {}) => {
       emit({ type: 'tool', name, state: 'running' });
       try {
@@ -268,7 +263,7 @@ export function createGenie() {
     } catch (error) {
       return reply('error', error.message);
     } finally {
-      current.busy = false;
+      await chatState.release(user.id, acquired.lease, current);
     }
   };
 }
