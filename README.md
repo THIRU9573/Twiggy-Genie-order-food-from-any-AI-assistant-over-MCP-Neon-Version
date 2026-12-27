@@ -18,6 +18,8 @@ Open [Twiggy Genie](http://127.0.0.1:3000). Create an account or choose **Try de
 
 Try “suggest anything good under 300” or “list best dishes” to see up to three options without editing the cart. Click a preview button or reply with the option number to see it in the cart before confirming. You can browse a supported city by asking “anything in Hyderabad.” Checkout still uses the city on your delivery profile.
 
+Open **Profile** to review the email and delivery address on your account. Open **Orders** and select an order to see its status, saved delivery address, items, and total.
+
 ## Configuration and test access
 
 | Variable | Local default | Purpose |
@@ -65,7 +67,7 @@ Explicit cart budget and ETA limits persist across quantity edits and preview ca
 
 The JSON endpoints use the same logic and bearer token as MCP. Public endpoints are `GET /api/health`, `GET /api/options`, and `POST /api/signup`, `/api/login`, and `/api/eval/token`. Signup accepts `{ email, password, profile }`, where the profile includes `address`, `city`, `diet`, `allergens`, and `budget`. Login accepts `{ email, password }`. Profiles can also supply address coordinates as `coordinates: { lat, lng }` for ETA calculations.
 
-Authenticated routes include `GET /api/profile`, `GET /api/restaurants`, `GET /api/restaurants/:id/menu`, `GET|POST /api/cart`, `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders/:id`, and `POST /api/orders/:id/cancel`. `POST /api/chat` streams the chat and tool events. `GET /api/orders/:id/live` streams order updates.
+Authenticated routes include `GET /api/profile`, `GET /api/restaurants`, `GET /api/restaurants/:id/menu`, `GET|POST /api/cart`, `POST /api/orders/preview`, `GET|POST /api/orders`, `GET /api/orders/:id`, and `POST /api/orders/:id/cancel`. Order history accepts `limit` and `offset` and returns only the caller’s orders. `POST /api/chat` streams the chat and tool events. `GET /api/orders/:id/live` streams order updates.
 
 ## Tests and evals
 

@@ -8,7 +8,10 @@ let profile;
 let queued;
 let mode;
 let activeTrack;
+let activeHistory;
 const money = value => `₹${value.toLocaleString('en-IN')}`;
+const orderDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+const statusText = status => status.toLowerCase().replaceAll('_', ' ').replace(/^./, letter => letter.toUpperCase());
 const labels = {
   search_restaurants: 'Search restaurants', get_menu: 'Read menu', add_to_cart: 'Update cart',
   view_cart: 'Read cart', preview_order: 'Preview order', place_order: 'Check order confirmation',
@@ -19,6 +22,9 @@ function element(tag, text, className) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+function renderDetails(list, entries) {
+  list.replaceChildren(...entries.flatMap(([label, text]) => [element('dt', label), element('dd', text)]));
 }
 async function api(path, body, init = {}) {
   const response = await fetch(path, {
@@ -68,8 +74,82 @@ function renderCart(cart) {
 function renderOrder(order) {
   const box = $('#orders');
   box.hidden = false;
-  const status = order.status.toLowerCase().replaceAll('_', ' ');
-  box.replaceChildren(element('strong', 'Order status'), element('div', status[0].toUpperCase() + status.slice(1)));
+  box.replaceChildren(element('strong', 'Order status'), element('div', statusText(order.status)));
+}
+const history = {
+  dialog: $('#history-dialog'), heading: $('#history-heading'),
+  status: $('#history-status'), content: $('#history-content')
+};
+async function requestHistory(path, loading, render) {
+  activeHistory?.abort();
+  const request = new AbortController();
+  activeHistory = request;
+  history.status.textContent = loading;
+  history.status.hidden = false;
+  try {
+    const result = await (await api(path, undefined, { signal: request.signal })).json();
+    if (request.signal.aborted) return;
+    history.status.hidden = true;
+    render(result);
+  } catch (error) {
+    if (request.signal.aborted) return;
+    history.status.hidden = false;
+    history.status.textContent = error.message;
+  }
+}
+function showOrderDetails(orderId) {
+  history.heading.textContent = 'Order details';
+  const back = element('button', 'Back to orders', 'outline history-back');
+  back.addEventListener('click', () => showOrderHistory());
+  history.content.replaceChildren(back);
+  void requestHistory(`/api/orders/${encodeURIComponent(orderId)}`, 'Loading order details…', order => {
+    const details = element('dl', undefined, 'detail-grid');
+    renderDetails(details, [
+      ['Order ID', order.order_id], ['Placed', orderDate.format(order.placed_at)],
+      ['Status', statusText(order.status)], ['Delivery address', order.address || 'No address on file']
+    ]);
+    const items = element('ul', undefined, 'order-items');
+    for (const item of order.items) {
+      const row = element('li', undefined, 'cart-line');
+      const name = element('div', item.name);
+      name.append(element('small', `Quantity ${item.quantity}`));
+      row.append(name, element('strong', money(item.quantity * item.price)));
+      items.append(row);
+    }
+    const total = element('p', undefined, 'order-detail-total');
+    total.append(element('span', 'Order total'), element('strong', money(order.total)));
+    history.content.append(details, element('h3', 'Items'), items, total);
+  });
+}
+function showOrderHistory(offset = 0) {
+  history.heading.textContent = 'Your orders';
+  if (!offset) history.content.replaceChildren(element('ul', undefined, 'order-list'));
+  const list = history.content.querySelector('.order-list');
+  void requestHistory(`/api/orders?offset=${offset}`, 'Loading your orders…', ({ orders, next_offset }) => {
+    history.content.querySelector('.history-more')?.remove();
+    if (!orders.length && !offset) {
+      history.content.append(element('p', 'You haven’t placed any orders yet.', 'history-status'));
+      return;
+    }
+    for (const order of orders) {
+      const row = element('li');
+      const button = element('button', undefined, 'order-summary');
+      const description = element('div');
+      description.append(element('strong', order.first_item ?? 'Order'),
+        element('small', `${orderDate.format(order.placed_at)} · ${order.item_count} ${order.item_count === 1 ? 'item' : 'items'}`));
+      const amount = element('div');
+      amount.append(element('strong', money(order.total)), element('small', statusText(order.status)));
+      button.append(description, amount);
+      button.addEventListener('click', () => showOrderDetails(order.order_id));
+      row.append(button);
+      list.append(row);
+    }
+    if (next_offset !== null) {
+      const more = element('button', 'Load more orders', 'outline history-more');
+      more.addEventListener('click', () => showOrderHistory(next_offset));
+      history.content.append(more);
+    }
+  });
 }
 async function follow(order, bubble) {
   activeTrack?.abort();
@@ -178,11 +258,18 @@ function openAuth(nextMode) {
   fields.address.required = mode === 'signup';
   $('#auth-submit').textContent = ({ login: 'Sign in', signup: 'Create account', demo: 'Start chat' })[mode] ?? '';
   const actions = $('#auth-actions');
+  const detail = $('#account-details');
   actions.replaceChildren();
+  detail.hidden = !signedIn;
   if (signedIn) {
-    const detail = element('p', [profile.city, profile.address, profile.diet, money(profile.budget),
-      profile.allergens.map(a => a.replace('_', ' ')).join(', ')].filter(Boolean).join(' · '));
-    actions.append(detail);
+    renderDetails(detail, [
+      ['Email', profile.email || 'No email on file'],
+      ['Delivery address', profile.address || 'No address on file'],
+      ['City', profile.city],
+      ['Diet', { veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'No dietary restriction' }[profile.diet]],
+      ['Default budget', money(profile.budget)],
+      ['Allergens', profile.allergens.map(a => a.replace('_', ' ')).join(', ') || 'None listed']
+    ]);
   }
   const choices = signedIn ? [['Sign out', 'logout']] :
     [['Sign in', 'login'], ['Create account', 'signup'], ...(options.demo ? [['Try demo', 'demo']] : [])];
@@ -201,6 +288,7 @@ function openAuth(nextMode) {
 async function restore() {
   profile = await (await api('/api/profile')).json();
   ui.account.textContent = 'Profile';
+  $('#order-history').hidden = false;
   $('#location').hidden = false;
   $('#location').textContent = profile.city;
   renderCart(await (await api('/api/cart')).json());
@@ -225,6 +313,12 @@ ui.authForm.addEventListener('submit', async event => {
 });
 ui.account.addEventListener('click', () => openAuth(profile ? 'profile' : 'login'));
 $('#close-auth').addEventListener('click', () => ui.dialog.close());
+$('#order-history').addEventListener('click', () => {
+  if (!history.dialog.open) history.dialog.showModal();
+  showOrderHistory();
+});
+$('#close-history').addEventListener('click', () => history.dialog.close());
+history.dialog.addEventListener('close', () => activeHistory?.abort());
 $('#composer').addEventListener('submit', event => { event.preventDefault(); void send(ui.message.value.trim()); });
 for (const button of document.querySelectorAll('[data-prompt]')) {
   button.addEventListener('click', () => send(button.dataset.prompt));

@@ -72,7 +72,7 @@ test('a restart preserves the account, cart limits, confirmation and order', asy
     app = undefined;
 
     app = await start(options);
-    assert.deepEqual(await json(app, '/api/profile', { token }), profile);
+    assert.deepEqual(await json(app, '/api/profile', { token }), { ...profile, email: null });
     const denied = await json(app, '/api/cart', {
       token, body: { dish_id: 'D0001', mode: 'set', quantity: 2 }
     }, 400);
@@ -195,4 +195,39 @@ test('recommendation shorthand and typo recovery still require an order confirma
     assert.equal(preview.preview.items[0].name, list.choices[number - 1].dish);
   }
   assert.equal((await chat(app, token, 'yes')).kind, 'ordered');
+});
+
+test('profile contact information and paginated order history are visible only to the account owner', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:', now: () => 100000 });
+  t.after(app.close);
+  const credentials = { email: 'orderview@example.test', password: 'test-password' };
+  const { token } = await json(app, '/api/signup', { body: { ...credentials, profile } }, 201);
+  const other = await testToken(app);
+  assert.deepEqual(await json(app, '/api/profile', { token }), { ...profile, email: credentials.email });
+  assert.equal((await json(app, '/api/profile', { token: other })).email, null);
+  assert.equal((await request(app, '/api/orders')).status, 401);
+  assert.deepEqual(await json(app, '/api/orders', { token }), { orders: [], next_offset: null });
+  async function place(quantity) {
+    await json(app, '/api/cart', { token, body: { dish_id: 'D0001', quantity } });
+    const preview = await json(app, '/api/orders/preview', { token, body: {} });
+    return json(app, '/api/orders', { token, body: { confirmation_id: preview.confirmation_id } }, 201);
+  }
+  const first = await place(1);
+  const second = await place(2);
+  await json(app, `/api/orders/${second.order_id}/cancel`, { token, body: {} });
+  const page = await json(app, '/api/orders?limit=1', { token });
+  assert.equal(page.next_offset, 1);
+  assert.equal(page.orders[0].order_id, second.order_id);
+  assert.equal(page.orders[0].item_count, 2);
+  assert.equal(page.orders[0].status, 'CANCELLED');
+  assert.equal(page.orders[0].address, undefined);
+  const older = await json(app, '/api/orders?limit=1&offset=1', { token });
+  assert.equal(older.orders[0].order_id, first.order_id);
+  assert.equal(older.next_offset, null);
+  const detail = await json(app, `/api/orders/${first.order_id}`, { token });
+  assert.equal(detail.address, profile.address);
+  assert.deepEqual(detail.items, first.items);
+  assert.equal(detail.total, first.total);
+  assert.deepEqual(await json(app, '/api/orders', { token: other }), { orders: [], next_offset: null });
+  assert.equal((await request(app, `/api/orders/${first.order_id}`, { token: other })).status, 404);
 });

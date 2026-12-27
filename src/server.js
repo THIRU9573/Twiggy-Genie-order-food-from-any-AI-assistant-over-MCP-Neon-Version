@@ -59,7 +59,7 @@ function createApp({ enableEval, ...commerceOptions }) {
   if (enableEval) app.post('/api/eval/token', rateLimit, async (req, res) => res.status(201).json(await commerce.evalToken(req.body)));
   app.post('/api/signup', rateLimit, async (req, res) => res.status(201).json(await commerce.signup(req.body)));
   app.post('/api/login', rateLimit, async (req, res) => res.json(await commerce.login(req.body)));
-  app.get('/api/profile', auth, (req, res) => res.json(req.user.profile));
+  app.get('/api/profile', auth, (req, res) => res.json({ ...req.user.profile, email: req.user.email }));
   app.get('/api/restaurants', auth, async (req, res) => {
     const { max_price, max_eta, min_rating, veg, ...query } = req.query;
     res.json(await commerce.call(req.user, 'search_restaurants', {
@@ -75,6 +75,13 @@ function createApp({ enableEval, ...commerceOptions }) {
   app.post('/api/cart', auth, async (req, res) => res.json(await commerce.call(req.user, 'add_to_cart', req.body)));
   app.post('/api/orders/preview', auth, async (req, res) => res.json(await commerce.call(req.user, 'preview_order', req.body ?? {})));
   app.post('/api/orders', auth, async (req, res) => res.status(201).json(await commerce.call(req.user, 'place_order', req.body)));
+  app.get('/api/orders', auth, async (req, res) => {
+    const page = z.object({
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+      offset: z.coerce.number().int().nonnegative().default(0)
+    }).parse(req.query);
+    res.json(await commerce.orderHistory(req.user, page));
+  });
   app.get('/api/orders/:id', auth, async (req, res) =>
     res.json(await commerce.call(req.user, 'track_order', { order_id: req.params.id })));
   app.post('/api/orders/:id/cancel', auth, async (req, res) =>

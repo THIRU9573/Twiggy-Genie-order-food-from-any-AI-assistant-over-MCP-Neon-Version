@@ -38,6 +38,9 @@ test('Postgres shares chat, carts and orders between app instances', { skip: !da
   const tracked = await mcp.callTool({ name: 'track_order', arguments: { order_id: ordered.order.order_id } });
   assert.equal(tracked.structuredContent.order_id, ordered.order.order_id);
   assert.equal(typeof tracked.structuredContent.placed_at, 'number');
+  const history = await fetch(second.url + '/api/orders', { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(history.status, 200);
+  assert.equal((await history.json()).orders[0].order_id, ordered.order.order_id);
 
   assert.equal((await post(first, '/api/cart', { dish_id: 'D0001' }, token)).status, 200);
   const checkout = await (await post(second, '/api/orders/preview', {}, token)).json();

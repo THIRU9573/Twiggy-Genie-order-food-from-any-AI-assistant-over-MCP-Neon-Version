@@ -138,10 +138,10 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
     });
   }
   async function authenticate(token) {
-    const user = token && await get(`SELECT users.id, users.profile FROM sessions JOIN users ON users.id = sessions.user_id
+    const user = token && await get(`SELECT users.id, users.email, users.profile FROM sessions JOIN users ON users.id = sessions.user_id
       WHERE token_hash = ? AND expires > ?`, digest(token), now());
     if (!user) throw new Problem('A valid bearer token is required.', 401);
-    return { id: user.id, profile: JSON.parse(user.profile) };
+    return { id: user.id, email: user.email, profile: JSON.parse(user.profile) };
   }
   async function cartRow(user) {
     const row = await get('SELECT lines, revision FROM carts WHERE user_id = ?', user.id);
@@ -179,12 +179,25 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
       d.spice_level >= (args.min_spice ?? 1) && d.spice_level <= (args.max_spice ?? 5) &&
       (!args.max_eta || eta(d, r, user.profile) <= args.max_eta);
   }
+  function orderView(row) {
+    return { ...JSON.parse(row.snapshot), order_id: row.id, placed_at: Number(row.placed),
+      status: row.cancelled ? 'CANCELLED' : stages[Math.min(stages.length - 1, Math.floor((now() - row.placed) / stageMs))] };
+  }
   async function order(user, orderId) {
     const row = orderId ? await get('SELECT * FROM orders WHERE user_id = ? AND id = ?', user.id, orderId)
       : await get('SELECT * FROM orders WHERE user_id = ? ORDER BY placed DESC, rowid DESC LIMIT 1', user.id);
     if (!row) throw new Problem('Order not found.', 404);
-    return { ...JSON.parse(row.snapshot), order_id: row.id, placed_at: Number(row.placed),
-      status: row.cancelled ? 'CANCELLED' : stages[Math.min(stages.length - 1, Math.floor((now() - row.placed) / stageMs))] };
+    return orderView(row);
+  }
+  async function orderHistory(user, { limit, offset }) {
+    const rows = await db.all(`SELECT id, placed, snapshot, cancelled FROM orders WHERE user_id = ?
+      ORDER BY placed DESC, rowid DESC LIMIT ? OFFSET ?`, user.id, limit + 1, offset);
+    const orders = rows.slice(0, limit).map(row => {
+      const { order_id, placed_at, status, items, total } = orderView(row);
+      return { order_id, placed_at, status, total,
+        first_item: items[0]?.name, item_count: items.reduce((sum, item) => sum + item.quantity, 0) };
+    });
+    return { orders, next_offset: rows.length > limit ? offset + limit : null };
   }
   async function usualOrder(user) {
     const rows = await db.all(`SELECT id, snapshot FROM orders WHERE user_id = ? AND cancelled = 0 AND placed <= ?
@@ -315,5 +328,5 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
         JSON.stringify(state), userId, lease);
     }
   };
-  return { signup, login, evalToken, authenticate, call, chatState, loadCatalog, ready, close: db.close };
+  return { signup, login, evalToken, authenticate, call, orderHistory, chatState, loadCatalog, ready, close: db.close };
 }
