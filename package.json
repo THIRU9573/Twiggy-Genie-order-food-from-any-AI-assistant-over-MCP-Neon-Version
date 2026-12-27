@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local src/server.js",
+    "seed:neon": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/seed-neon.js",
     "test": "node --test test/*.test.js",
     "eval": "node scripts/eval.js"
   },

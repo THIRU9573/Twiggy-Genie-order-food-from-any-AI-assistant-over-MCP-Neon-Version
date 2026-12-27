@@ -2,7 +2,7 @@
 
 The browser streams chat events from Express. The planner calls the same authenticated commerce tools available to external clients over MCP. REST, chat, and MCP share the commerce service and validation schemas. The browser renders dynamic content with text nodes.
 
-- **Catalog.** The service loads the provided JSON snapshots without modifying IDs. It drops restaurant descriptions from tool output before the planner sees catalog data. Search considers dishes inside each restaurant and filters by restaurant availability, location, cuisine, rating, profile, price, spice, and ETA.
+- **Catalog.** The seed command imports restaurant, dish, and evaluation records into Postgres without modifying IDs. The service loads the Postgres catalog when seeded and uses the bundled JSON for local or unseeded databases. It drops restaurant descriptions before catalog data reaches the planner or tools. Search filters dishes by restaurant availability, location, cuisine, rating, profile, price, spice, and ETA.
 - **ETA.** Prep time plus travel time. Travel has a three-minute base and 2.4 minutes per kilometer of straight-line distance from delivery coordinates. If coordinates are omitted, the city center provides a coarse estimate. The app does not geocode street addresses or account for live traffic.
 - **Authentication and storage.** SQLite is the local default. With `DATABASE_URL`, the service stores profiles, hashed bearer tokens, carts, confirmations, chat state, and order snapshots in a dedicated Postgres schema. All writes are scoped to the authenticated user. Postgres locks that account's row while mutating its cart or order, so concurrent checkout requests serialize across app instances.
 - **Guardrails.** The service combines profile restrictions with request restrictions and checks them at cart mutation, preview, and checkout. Cart restrictions persist in SQLite, including across REST and MCP calls that omit a previously stated limit. Starting a new cart with an explicit budget or ETA can replace that limit. The profile budget is a default ranking preference. The service blocks closed or out-of-city restaurants on ordering operations. The catalog records allergens, supplemented by conservative name-based checks for a few explicit ingredients. Genie declines an explicitly excluded ingredient it cannot verify. Dataset labels do not model kitchen cross-contact.
@@ -23,13 +23,13 @@ flowchart LR
     Planner --> MCP
     REST --> Commerce[Commerce service]
     MCP --> Commerce
-    Commerce --> Catalog[Restaurant and dish JSON]
+    Commerce --> Catalog[Catalog snapshot]
     Commerce --> DB[(SQLite or Neon Postgres)]
 ```
 
 ## Data model
 
-Each account owns its sessions, cart, previews, and orders. The catalog is read-only.
+Each account owns its sessions, cart, previews, and orders. The catalog is read-only in normal app traffic. Postgres stores the imported records in `catalog_restaurants`, `catalog_dishes`, and `evaluation_intents`.
 
 | Store | Key fields and relationships |
 | --- | --- |

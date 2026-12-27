@@ -1,10 +1,10 @@
 import { createDatabase } from './database.js';
+import { createCatalogLoader } from './postgres-catalog.js';
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
-  allowed, cities, constraints, dishes, dishById, dishView, eta, normalize,
-  profileSchema, restaurants, restaurantById
+  allowed, cities, constraints, dishView, eta, normalize, profileSchema
 } from './catalog.js';
 
 const scrypt = promisify(scryptCallback);
@@ -91,6 +91,14 @@ export const tools = {
 export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? process.env.DATABASE_URL : undefined,
   now = Date.now, stageMs = 30000, confirmationMs = 300000 } = {}) {
   const db = createDatabase({ dbPath: dbPath ?? (process.env.DB_PATH || '.local/twiggy.sqlite'), databaseUrl });
+  const loadCatalog = createCatalogLoader(db, Boolean(databaseUrl));
+  let catalog;
+  async function ready() {
+    if (!catalog) {
+      await db.ready();
+      catalog = await loadCatalog();
+    }
+  }
   const { get, run, transaction } = db;
   async function issue(userId, ttl) {
     const token = randomBytes(32).toString('base64url');
@@ -144,8 +152,8 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
   }
   function cartView(user, row) {
     const items = row.lines.map(({ id, quantity }) => {
-      const dish = dishById.get(id);
-      return { ...dishView(dish, restaurantById.get(dish.restaurant_id), user.profile), quantity };
+      const dish = catalog.dishById.get(id);
+      return { ...dishView(dish, catalog.restaurantById.get(dish.restaurant_id), user.profile), quantity };
     });
     return { items, total: items.reduce((sum, item) => sum + item.price * item.quantity, 0),
       eta_minutes: Math.max(0, ...items.map(item => item.eta_minutes)), revision: row.revision };
@@ -158,7 +166,7 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
   }
   function validateCart(user, cart, rules) {
     for (const item of cart.items) {
-      const restaurant = restaurantById.get(item.restaurant_id);
+      const restaurant = catalog.restaurantById.get(item.restaurant_id);
       if (!restaurant.is_open || restaurant.city !== user.profile.city) throw new Problem('Restaurant cannot deliver this order.');
       if (!allowed(item, user.profile, rules)) throw new Problem('This dish conflicts with your diet or allergens.');
     }
@@ -184,8 +192,8 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
     const counts = new Map();
     for (const row of rows) {
       for (const item of JSON.parse(row.snapshot).items) {
-        const dish = dishById.get(item.id);
-        const restaurant = dish && restaurantById.get(dish.restaurant_id);
+        const dish = catalog.dishById.get(item.id);
+        const restaurant = dish && catalog.restaurantById.get(dish.restaurant_id);
         if (!restaurant?.is_open || restaurant.city !== user.profile.city || !allowed(dish, user.profile)) continue;
         const candidate = counts.get(item.id) ?? { count: 0, orderId: row.id, item };
         candidate.count++;
@@ -202,11 +210,11 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
       const shopper = city === user.profile.city ? user : {
         ...user, profile: { ...user.profile, city, coordinates: undefined }
       };
-      const found = restaurants.filter(r => r.city === city && (!args.open_only || r.is_open) &&
+      const found = catalog.restaurants.filter(r => r.city === city && (!args.open_only || r.is_open) &&
         r.rating >= (args.min_rating ?? 0) && (!args.cuisine || normalize(r.cuisine).includes(normalize(args.cuisine))) &&
         (!args.restaurant || normalize(r.name).includes(normalize(args.restaurant))))
         .map(r => {
-          const menu = dishes.filter(d => d.restaurant_id === r.id && matches(d, r, shopper, args) &&
+          const menu = catalog.dishes.filter(d => d.restaurant_id === r.id && matches(d, r, shopper, args) &&
             (!args.query || normalize(r.name).includes(normalize(args.query)) ||
              normalize(d.name).includes(normalize(args.query))))
             .map(d => dishView(d, r, shopper.profile)).sort((a, b) => b.rating - a.rating || a.price - b.price);
@@ -215,15 +223,15 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
       return { restaurants: found.slice(0, args.limit) };
     },
     get_menu(user, args) {
-      const restaurant = restaurantById.get(args.restaurant_id);
+      const restaurant = catalog.restaurantById.get(args.restaurant_id);
       if (!restaurant) throw new Problem('Restaurant not found.', 404);
-      return { restaurant, dishes: dishes.filter(d => d.restaurant_id === restaurant.id && matches(d, restaurant, user, args))
+      return { restaurant, dishes: catalog.dishes.filter(d => d.restaurant_id === restaurant.id && matches(d, restaurant, user, args))
         .map(d => dishView(d, restaurant, user.profile)) };
     },
     view_cart: async user => cartView(user, await cartRow(user)),
     add_to_cart(user, args) {
       return transaction(async () => {
-        if (!dishById.has(args.dish_id)) throw new Problem('Dish not found.', 404);
+        if (!catalog.dishById.has(args.dish_id)) throw new Problem('Dish not found.', 404);
         const row = await cartRow(user);
         const old = row.lines.find(line => line.id === args.dish_id)?.quantity ?? 0;
         if (args.mode !== 'set' && args.quantity === 0) throw new Problem('Use set mode to remove a dish.');
@@ -288,9 +296,10 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
       }, user.id);
     }
   };
-  function call(user, name, input) {
+  async function call(user, name, input) {
     if (!Object.hasOwn(tools, name)) throw new Problem('Unknown tool.', 404);
     const args = z.object(tools[name].input).parse(input);
+    await ready();
     return actions[name](user, args);
   }
   const chatState = {
@@ -306,5 +315,5 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
         JSON.stringify(state), userId, lease);
     }
   };
-  return { signup, login, evalToken, authenticate, call, chatState, ready: db.ready, close: db.close };
+  return { signup, login, evalToken, authenticate, call, chatState, loadCatalog, ready, close: db.close };
 }

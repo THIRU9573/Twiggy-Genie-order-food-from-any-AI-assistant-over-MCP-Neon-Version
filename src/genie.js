@@ -1,8 +1,5 @@
-import { cities, dishes, normalize, restaurants } from './catalog.js';
+import { cities, normalize } from './catalog.js';
 
-const dishNames = [...new Set(dishes.map(d => normalize(d.name.split(' (')[0])))]
-  .sort((a, b) => b.length - a.length);
-const cuisines = [...new Set(restaurants.map(r => r.cuisine))];
 const numbers = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 };
 const ordinals = { first: 1, second: 2, third: 3 };
 const quantityPattern = '([1-9][0-9]?|one|two|three|four|five|six|ten)';
@@ -49,7 +46,7 @@ function unrecognizedDish(text) {
     .replace(/\b(?:a|an|me|any|some|something|anything|whatever|food|dish(?:es)?|options?|meal|breakfast|lunch|dinner|snack|top|best|good|nice|light|mild|spicy|veg|vegetarian|jain|eggetarian|nonveg|quick|fast|please)\b/g, '')
     .replace(/^\s*\d+\s*/, '').trim();
 }
-function parse(text) {
+function parse(text, { dishNames, cuisines, restaurants }) {
   const value = normalize(text.replace(/,/g, ' '));
   const explicitBudget = value.match(/(?:under|below|up to|within|budget(?: of)?|max(?:imum)?)\s*(?:₹|rs\.?\s*)?\s*(\d+)\b(?!\s*min)/);
   const time = value.match(/\b(\d+)\s*(?:min\b|minutes?\b)/);
@@ -72,8 +69,9 @@ function parse(text) {
     max_eta: time ? Number(time[1]) : undefined, diet, allergens, min_spice, max_spice };
 }
 
-export function createGenie(chatState) {
+export function createGenie(chatState, loadCatalog) {
   return async function genie({ user, message, invoke, emit }) {
+    const catalog = await loadCatalog();
     const acquired = await chatState.acquire(user.id);
     if (!acquired) return { kind: 'clarification', text: 'Your previous message is still running. Please send this again in a moment.' };
     const current = Date.now() - (acquired.state.updated ?? 0) <= 3600000 ? acquired.state : { rules: {} };
@@ -157,11 +155,11 @@ export function createGenie(chatState) {
           return reply('clarification', 'There’s no favorite from a delivered order yet. Which dish or cuisine would you like today?');
         }
         const item = history.usual_item;
-        const restaurant = restaurants.find(r => r.id === item.restaurant_id);
+        const restaurant = catalog.restaurantById.get(item.restaurant_id);
         return reply('suggestion', `You’ve ordered ${item.name} from ${restaurant.name} before. Say “order ${item.name} from ${restaurant.name}” to check today’s price and delivery time.`);
       }
       if (/^(?:checkout|preview(?: my order)?|place (?:it|the order))$/.test(value)) return await preview();
-      const p = parse(message);
+      const p = parse(message, catalog);
       const edit = /\b(?:make (?:it|that)|swap|replace|remove)\b/.test(value);
       const append = /^add\b/.test(value);
       const city = p.city ?? user.profile.city;
@@ -215,7 +213,7 @@ export function createGenie(chatState) {
         return reply('unavailable', 'There isn’t enough room in that budget. What total would you like to use?');
       }
       const replacement = edit ? value.split(/\b(?:for|with|to)\b/).slice(1).join(' ').trim() : '';
-      const replacementDish = edit ? parse(replacement).dish : undefined;
+      const replacementDish = edit ? parse(replacement, catalog).dish : undefined;
       if (edit && !replacementDish && replacement && !/^(?:something|anything)\b/.test(replacement)) {
         return reply('unavailable', 'I couldn’t identify that replacement dish in the catalog. What would you like to swap in?');
       }

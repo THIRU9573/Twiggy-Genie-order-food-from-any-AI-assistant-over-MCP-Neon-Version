@@ -4,10 +4,15 @@ import { z } from 'zod';
 export const dataset = name => JSON.parse(readFileSync(
   new URL(`../twiggy_genie_v1/${name}.json`, import.meta.url), 'utf8'
 ));
-export const restaurants = dataset('restaurants').map(({ description, ...restaurant }) => restaurant);
-export const dishes = dataset('dishes');
-export const restaurantById = new Map(restaurants.map(r => [r.id, r]));
-export const dishById = new Map(dishes.map(d => [d.id, d]));
+export function buildCatalog(sourceRestaurants, dishes) {
+  const restaurants = sourceRestaurants.map(({ description, ...restaurant }) => restaurant);
+  return {
+    restaurants, dishes, restaurantById: new Map(restaurants.map(r => [r.id, r])),
+    dishById: new Map(dishes.map(d => [d.id, d])),
+    dishNames: [...new Set(dishes.map(d => normalize(d.name.split(' (')[0])))].sort((a, b) => b.length - a.length),
+    cuisines: [...new Set(restaurants.map(r => r.cuisine))]
+  };
+}
 const centers = {
   Bengaluru: [12.972, 77.595], Mumbai: [19.076, 72.878], Delhi: [28.614, 77.209],
   Hyderabad: [17.385, 78.487], Chennai: [13.083, 80.271], Pune: [18.520, 73.857]
@@ -16,6 +21,8 @@ export const cities = Object.keys(centers);
 export const diet = z.enum(['veg', 'jain', 'eggetarian', 'nonveg']);
 export const allergenNames = ['peanut', 'tree_nut', 'dairy', 'egg', 'gluten', 'shellfish', 'soy'];
 export const normalize = s => s.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+export const bundledCatalog = buildCatalog(dataset('restaurants'), dataset('dishes'));
+export const { restaurants, dishes, restaurantById, dishById } = bundledCatalog;
 export const allergens = z.array(z.string().trim().min(1).max(60)).max(30)
   .transform(values => [...new Set(values.map(value => {
     const name = normalize(value);

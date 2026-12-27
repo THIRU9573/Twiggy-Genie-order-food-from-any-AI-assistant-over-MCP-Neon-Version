@@ -27,7 +27,7 @@ export async function connectMcp(url, token) {
 
 function createApp({ enableEval, ...commerceOptions }) {
   const commerce = createCommerce(commerceOptions);
-  const genie = createGenie(commerce.chatState);
+  const genie = createGenie(commerce.chatState, commerce.loadCatalog);
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '24kb' }));

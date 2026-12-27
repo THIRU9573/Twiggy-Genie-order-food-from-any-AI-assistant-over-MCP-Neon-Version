@@ -100,6 +100,8 @@ Codex assisted with implementing the app, diagnosing chat and checkout bugs, add
 
 Connect Neon in the Vercel dashboard and set `DATABASE_URL` to the pooled connection string in the deployment environment. The app creates its own `twiggy_genie` schema on first use. Existing SQLite accounts and orders remain in the original local database. Set `ENABLE_EVAL_TOKEN=1` on a judging deployment if evaluator access is required, and set it to `0` for registered-account mode.
 
+From a checkout with Neon credentials in the ignored `.env.local`, run `npm run seed:neon` to populate the schema from the three JSON files. It imports 120 restaurants, 3,000 dishes, and 40 evaluation intents in one transaction and verifies each stored record. Running it again leaves matching records in place. The CSV files mirror the JSON catalog. Restart the app after importing so it loads the new catalog snapshot.
+
 Import this branch in Vercel as an Express project. After deploying, verify `/api/health`, sign-in, chat confirmation, and the bearer-authenticated `/mcp` endpoint.
 
 The default test suite uses SQLite. To run the cross-instance integration check against a disposable Postgres database, set `TWIGGY_POSTGRES_TEST_URL` in your shell and run `node --test test/postgres.test.js`. This check creates simulated test accounts and orders.
