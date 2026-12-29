@@ -1,4 +1,4 @@
-import { isFinalOrder, sidebarOrderStatus, statusText } from './order-status.js';
+import { advancesOrderStatus, followOrderUpdates, isFinalOrder, sidebarOrderStatus, statusText } from './order-status.js';
 
 const $ = selector => document.querySelector(selector);
 const ui = {
@@ -14,6 +14,7 @@ let activeHistory;
 let hasDraft = false;
 let trackedOrder;
 let trackingDisconnected = false;
+const orderUpdates = new Map();
 const money = value => `₹${value.toLocaleString('en-IN')}`;
 const orderDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 const labels = {
@@ -37,7 +38,12 @@ async function api(path, body, init = {}) {
       ...(body !== undefined && { 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
-  if (!response.ok) throw new Error((await response.json()).error ?? 'Request failed.');
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    const error = new Error(problem.error ?? 'Request failed.');
+    error.status = response.status;
+    throw error;
+  }
   return response;
 }
 async function stream(response, onEvent) {
@@ -82,6 +88,18 @@ function renderOrder(order) {
   trackingDisconnected = false;
   renderSidebarStatus();
 }
+function recordOrder(order, node) {
+  const previous = orderUpdates.get(order.order_id);
+  if (!previous) {
+    orderUpdates.set(order.order_id, { order, node });
+  } else if (order.status !== previous.order.status) {
+    if (!advancesOrderStatus(previous.order.status, order.status)) return previous.order;
+    previous.order = order;
+    previous.node.append(element('div', `Order update · ${statusText(order.status).toLowerCase()}`, 'trace'));
+  }
+  renderOrder(order);
+  return order;
+}
 function renderSidebarStatus() {
   const box = $('#orders');
   const status = sidebarOrderStatus(hasDraft, trackedOrder);
@@ -90,7 +108,7 @@ function renderSidebarStatus() {
   if (!status) return;
   box.append(element('strong', status.label), element('div', status.text));
   if (!hasDraft && trackingDisconnected) {
-    box.append(element('div', 'Live updates disconnected. Ask Genie to track your order.'));
+    box.append(element('div', 'Reconnecting to order updates…'));
   }
 }
 const history = {
@@ -169,24 +187,26 @@ function showOrderHistory(offset = 0) {
   });
 }
 async function follow(order, bubble) {
-  activeTrack?.abort();
+  if (activeTrack?.orderId === order.order_id) return;
+  activeTrack?.controller.abort();
   const controller = new AbortController();
-  activeTrack = controller;
+  const tracking = { orderId: order.order_id, controller };
+  activeTrack = tracking;
+  const path = `/api/orders/${order.order_id}`;
+  const options = { signal: controller.signal };
   try {
-    let previous = order.status;
-    await stream(await api(`/api/orders/${order.order_id}/live`, undefined, { signal: controller.signal }), current => {
-      if (controller.signal.aborted) return;
-      renderOrder(current);
-      if (current.status !== previous) {
-        bubble?.append(element('div', `Order update · ${current.status.toLowerCase().replaceAll('_', ' ')}`, 'trace'));
+    await followOrderUpdates({
+      order, signal: controller.signal,
+      subscribe: async onStatus => stream(await api(`${path}/live`, undefined, options), onStatus),
+      readStatus: async () => (await api(path, undefined, options)).json(),
+      onOrder: current => recordOrder(current, bubble),
+      onUnavailable: () => {
+        trackingDisconnected = true;
+        renderSidebarStatus();
       }
-      previous = current.status;
     });
-  } catch (error) {
-    if (error.name !== 'AbortError' && !controller.signal.aborted) {
-      trackingDisconnected = true;
-      renderSidebarStatus();
-    }
+  } finally {
+    if (activeTrack === tracking) activeTrack = undefined;
   }
 }
 function turn(text, type) {
@@ -245,9 +265,10 @@ async function send(message) {
           node.append(button);
         }
         if (event.order) {
-          renderOrder(event.order);
-          if (isFinalOrder(event.order)) activeTrack?.abort();
-          else void follow(event.order, node);
+          const order = recordOrder(event.order, node);
+          if (event.kind === 'tracking') bubble.textContent = `Your order status is ${statusText(order.status).toLowerCase()}.`;
+          if (activeTrack?.orderId !== order.order_id || isFinalOrder(order)) activeTrack?.controller.abort();
+          if (!isFinalOrder(order)) void follow(order, node);
         }
       }
     });

@@ -133,10 +133,18 @@ function createApp({ enableEval, ...commerceOptions }) {
     res.set({ 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
     let previous;
+    let lastFrameAt = 0;
     let timer;
     function write() {
       if (res.destroyed) return;
-      if (order.status !== previous) res.write(`data: ${JSON.stringify(order)}\n\n`);
+      const now = Date.now();
+      if (order.status !== previous) {
+        res.write(`data: ${JSON.stringify(order)}\n\n`);
+        lastFrameAt = now;
+      } else if (now - lastFrameAt >= 10000) {
+        res.write(': heartbeat\n\n');
+        lastFrameAt = now;
+      }
       previous = order.status;
       if (['DELIVERED', 'CANCELLED'].includes(order.status)) res.end();
       else timer = setTimeout(async () => {
