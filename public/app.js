@@ -1,3 +1,5 @@
+import { isFinalOrder, sidebarOrderStatus, statusText } from './order-status.js';
+
 const $ = selector => document.querySelector(selector);
 const ui = {
   dialog: $('#auth'), authForm: $('#auth-form'), message: $('#prompt'), send: $('#send'),
@@ -9,9 +11,11 @@ let queued;
 let mode;
 let activeTrack;
 let activeHistory;
+let hasDraft = false;
+let trackedOrder;
+let trackingDisconnected = false;
 const money = value => `₹${value.toLocaleString('en-IN')}`;
 const orderDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
-const statusText = status => status.toLowerCase().replaceAll('_', ' ').replace(/^./, letter => letter.toUpperCase());
 const labels = {
   search_restaurants: 'Search restaurants', get_menu: 'Read menu', add_to_cart: 'Update cart',
   view_cart: 'Read cart', preview_order: 'Preview order', place_order: 'Check order confirmation',
@@ -49,6 +53,8 @@ async function stream(response, onEvent) {
   }
 }
 function renderCart(cart) {
+  hasDraft = cart.items.length > 0;
+  renderSidebarStatus();
   $('#count').textContent = `${cart.items.length} ${cart.items.length === 1 ? 'item' : 'items'}`;
   $('#total').textContent = money(cart.total);
   $('#estimate').textContent = cart.items.length ? `Estimated delivery · ${cart.eta_minutes} min` :
@@ -72,9 +78,20 @@ function renderCart(cart) {
   }
 }
 function renderOrder(order) {
+  trackedOrder = order;
+  trackingDisconnected = false;
+  renderSidebarStatus();
+}
+function renderSidebarStatus() {
   const box = $('#orders');
-  box.hidden = false;
-  box.replaceChildren(element('strong', 'Order status'), element('div', statusText(order.status)));
+  const status = sidebarOrderStatus(hasDraft, trackedOrder);
+  box.hidden = !status;
+  box.replaceChildren();
+  if (!status) return;
+  box.append(element('strong', status.label), element('div', status.text));
+  if (!hasDraft && trackingDisconnected) {
+    box.append(element('div', 'Live updates disconnected. Ask Genie to track your order.'));
+  }
 }
 const history = {
   dialog: $('#history-dialog'), heading: $('#history-heading'),
@@ -158,6 +175,7 @@ async function follow(order, bubble) {
   try {
     let previous = order.status;
     await stream(await api(`/api/orders/${order.order_id}/live`, undefined, { signal: controller.signal }), current => {
+      if (controller.signal.aborted) return;
       renderOrder(current);
       if (current.status !== previous) {
         bubble?.append(element('div', `Order update · ${current.status.toLowerCase().replaceAll('_', ' ')}`, 'trace'));
@@ -165,7 +183,10 @@ async function follow(order, bubble) {
       previous = current.status;
     });
   } catch (error) {
-    if (error.name !== 'AbortError') $('#orders').append(element('div', 'Live updates disconnected. Ask Genie to track your order.'));
+    if (error.name !== 'AbortError' && !controller.signal.aborted) {
+      trackingDisconnected = true;
+      renderSidebarStatus();
+    }
   }
 }
 function turn(text, type) {
@@ -225,7 +246,7 @@ async function send(message) {
         }
         if (event.order) {
           renderOrder(event.order);
-          if (event.kind === 'cancelled') activeTrack?.abort();
+          if (isFinalOrder(event.order)) activeTrack?.abort();
           else void follow(event.order, node);
         }
       }
