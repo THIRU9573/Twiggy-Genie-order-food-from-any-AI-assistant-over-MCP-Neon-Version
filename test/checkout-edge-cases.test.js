@@ -175,6 +175,46 @@ test('city recommendations show local catalog entries and keep delivery scoped t
   assert.equal((await chat(app, localToken, 'order option 1')).kind, 'preview');
 });
 
+test('minimum prices and comma-formatted budgets produce honest catalog recommendations', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app, { city: 'Hyderabad' });
+  const unavailable = await chat(app, token, 'suggest dishes above 2500');
+  assert.equal(unavailable.kind, 'unavailable');
+  assert.match(unavailable.text, /over ₹2,500 per dish in Hyderabad/);
+  assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+  const group = await chat(app, token, 'for ten');
+  assert.equal(group.kind, 'recommendations');
+  assert.equal((await json(app, '/api/cart', { token })).items.length, 0);
+  const ranged = await chat(app, token, 'list best dishes above 250 under 300');
+  assert.equal(ranged.kind, 'recommendations');
+  const prices = [...ranged.text.matchAll(/₹(\d+)/g)].map(match => Number(match[1]));
+  assert.ok(prices.length && prices.every(price => price > 250 && price <= 300));
+  const formatted = await chat(app, token, 'list best dishes under ₹1,500');
+  assert.equal(formatted.kind, 'recommendations');
+  assert.equal((await chat(app, token, 'show dishes above 500 under 300')).kind, 'clarification');
+  const catalog = await json(app, '/api/restaurants?min_price=250&max_price=300', { token });
+  assert.ok(catalog.restaurants.length);
+  assert.ok(catalog.restaurants.flatMap(r => r.dishes).every(d => d.price >= 250 && d.price <= 300));
+});
+
+test('a minimum total asks for servings and high-value checkout still requires two approvals', async t => {
+  const app = await start({ port: 0, dbPath: ':memory:' });
+  t.after(app.close);
+  const token = await testToken(app, { city: 'Hyderabad' });
+  const clarification = await chat(app, token, 'i want to order above 2000 rupees food');
+  assert.equal(clarification.kind, 'clarification');
+  assert.match(clarification.text, /over ₹2,000.*How many servings/);
+  assert.equal((await json(app, '/api/cart', { token })).total, 0);
+  const preview = await chat(app, token, 'for 8');
+  assert.equal(preview.kind, 'preview');
+  assert.equal(preview.preview.items[0].quantity, 8);
+  assert.ok(preview.preview.total > 2000);
+  assert.equal((await chat(app, token, 'yes')).kind, 'high_total');
+  assert.deepEqual((await json(app, '/api/orders', { token })).orders, []);
+  assert.equal((await chat(app, token, 'yes')).kind, 'ordered');
+});
+
 test('recommendation shorthand and typo recovery still require an order confirmation', async t => {
   const app = await start({ port: 0, dbPath: ':memory:' });
   t.after(app.close);

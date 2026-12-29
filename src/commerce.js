@@ -16,6 +16,7 @@ const limits = {
   ...constraints,
   min_spice: z.number().int().min(1).max(5).optional(),
   max_spice: z.number().int().min(1).max(5).optional(),
+  min_price: z.number().nonnegative().optional(),
   max_price: z.number().positive().optional(),
   veg: z.boolean().optional()
 };
@@ -175,6 +176,7 @@ export function createCommerce({ dbPath, databaseUrl = dbPath === undefined ? pr
   }
   function matches(d, r, user, args) {
     return allowed(d, user.profile, args) && (!args.veg || d.veg_type === 'veg') &&
+      d.price >= (args.min_price ?? 0) &&
       d.price <= Math.min(args.max_price ?? Infinity, args.max_total ?? Infinity) &&
       d.spice_level >= (args.min_spice ?? 1) && d.spice_level <= (args.max_spice ?? 5) &&
       (!args.max_eta || eta(d, r, user.profile) <= args.max_eta);

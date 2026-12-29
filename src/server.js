@@ -61,9 +61,10 @@ function createApp({ enableEval, ...commerceOptions }) {
   app.post('/api/login', rateLimit, async (req, res) => res.json(await commerce.login(req.body)));
   app.get('/api/profile', auth, (req, res) => res.json({ ...req.user.profile, email: req.user.email }));
   app.get('/api/restaurants', auth, async (req, res) => {
-    const { max_price, max_eta, min_rating, veg, ...query } = req.query;
+    const { min_price, max_price, max_eta, min_rating, veg, ...query } = req.query;
     res.json(await commerce.call(req.user, 'search_restaurants', {
-      ...query, max_price: max_price === undefined ? undefined : Number(max_price),
+      ...query, min_price: min_price === undefined ? undefined : Number(min_price),
+      max_price: max_price === undefined ? undefined : Number(max_price),
       max_eta: max_eta === undefined ? undefined : Number(max_eta),
       min_rating: min_rating === undefined ? undefined : Number(min_rating),
       veg: veg === undefined ? undefined : z.enum(['true', 'false']).parse(veg) === 'true'
